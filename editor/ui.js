@@ -1,5 +1,6 @@
 const $=id=>document.getElementById(id),video=$('video'),canvas=$('result'),frame=document.createElement('canvas')
 const say=t=>$('msg').textContent=t, interval=300000
+let pre=false,transform=null,lastArea=""
 let version=0,live=false,busy=false,hasImage=false,hasResult=false,showResult=false,next=0,captured,timeout
 function summary(states=[]){
  const n=states.length, used=states.reduce((a,b)=>a+b,0), free=n-used
@@ -34,21 +35,60 @@ function mode(cam){
  $('action').textContent=cam?'Aktifkan kamera':'Upload foto'
  $('clock').textContent='';$('time').textContent='Belum ada pembaruan'
  say(cam?'Izinkan kamera dan biarkan tab tetap aktif.':'JPG, PNG, atau WebP · Foto dipindai otomatis.')
- summary();render()
+ summary();render();if(pre)say('Tentukan ROI pada gambar sebelum memindai.')
 }
-function scan(){
+function cut(){
+ const w=frame.width,h=frame.height,all=roi.flat()
+ const xs=all.map(p=>p[0]*w),ys=all.map(p=>p[1]*h)
+ const l=Math.floor(Math.min(...xs)),t=Math.floor(Math.min(...ys))
+ const im=$('crop'),cw=im.width=Math.max(1,Math.ceil(Math.max(...xs))-l),ch=im.height=Math.max(1,Math.ceil(Math.max(...ys))-t)
+ const g=im.getContext('2d')
+ g.fillStyle='#727272';g.fillRect(0,0,cw,ch)
+ for(const poly of roi){
+ g.save();g.beginPath()
+ poly.forEach(([x,y])=>g.lineTo(x*w-l,y*h-t))
+ g.closePath();g.clip();g.drawImage(frame,-l,-t);g.restore()
+ }
+ return {im,map:([x,y])=>[(l+x*cw)/w,(t+y*ch)/h],sx:cw/w,sy:ch/h}
+}
+function remap(data,tr){
+ const polygon=p=>p.map(tr.map)
+ return {...data,boxes:data.boxes.map(polygon),masks:data.masks?.map(polygon),
+ spans:data.spans?.map(rows=>rows.map(([x,y,w,h])=>[...tr.map([x,y]),w*tr.sx,h*tr.sy]))}
+}
+function blank(){
+ hasResult=false;current={states:[],boxes:[]};lastArea=JSON.stringify(roi)
+ $('time').textContent='Belum dipindai'
+ if(live)showResult=true
+ paint();render();tabs()
+}
+function switchMethod(value){
+ if(busy||pre===value)return
+ pre=value;cancelDraw()
+ $('after').setAttribute('aria-pressed',String(!pre));$('before').setAttribute('aria-pressed',String(pre))
+ $('explain').textContent=pre?'Klik empat sudut tiap ROI, lalu pilih Deteksi ROI. Area di luar pilihan ditutup sebelum gambar dikirim ke YOLO.':'YOLO membaca seluruh gambar. ROI menyaring hasil yang ditampilkan.'
+ for(const entry of batch){entry.data=null;entry.error=false}
+ if(hasImage){blank();if(!pre){if(live)scan(true);else loadPhoto(0)}}
+ else render()
+}
+$('before').onclick=()=>switchMethod(true)
+$('after').onclick=()=>switchMethod(false)
+$('predict').onclick=()=>scan(true)
+function scan(reuse=false){
  if(busy)return
  if(!live)cancelDraw()
- if(live&&(!video.srcObject||video.readyState<2))return
- if(live||!hasImage){
+ if(live&&reuse!==true&&(!video.srcObject||video.readyState<2))return
+ if((live&&reuse!==true)||!hasImage){
  if(!live)return
  capture(video,video.videoWidth,video.videoHeight)
  }
+ if(pre&&!roi.length){next=0;$('clock').textContent='';blank();return}
+ transform=pre?cut():null
  busy=true;const id=++version;captured=new Date()
  if(live)next=Date.now()+interval
  render();say(live?'Menganalisis kamera…':'Memproses foto '+(index+1)+' dari '+batch.length+'…')
  timeout=setTimeout(()=>finish(id,null),120000)
- analyze(frame,id,{...opts}).catch(e=>{console.error(e);finish(id,null)})
+ analyze(transform?.im||frame,id,{...opts}).catch(e=>{console.error(e);finish(id,null)})
 }
 function capture(image,w,h){
  const s=Math.min(1,1600/Math.max(w,h))
@@ -58,7 +98,11 @@ function capture(image,w,h){
 }
 let batch=[],index=0,roi=[],points=[],drawing=false,current=null,opts={conf:.35,iou:.50}
 function controls(){
- $('regions').hidden=!hasResult||busy
+ $('after').disabled=$('before').disabled=busy
+ $('regions').hidden=!(hasResult||pre&&hasImage)||busy
+ $('predict').hidden=!pre;$('predict').disabled=!roi.length||!!points.length||busy
+ $('peek').hidden=!pre||!hasImage||!roi.length
+ if(!$('peek').hidden&&!busy)cut()
  $('undo').disabled=!(points.length||roi.length)
  $('clear').disabled=$('saveROI').disabled=!roi.length
  $('mark').textContent=drawing?'Selesai':'Tambah ROI'
@@ -129,7 +173,7 @@ function paint(){
  })
  if(points.length)outline(points,false)
  for(const [x,y] of points){c.fillStyle='#ffdb5a';c.beginPath();c.arc(x*w,y*h,Math.max(4,w/220),0,7);c.fill()}
- say(!ids.length?'Tidak ada slot terdeteksi di area ini.':'Hijau = kosong · Merah = terisi · Biru = ROI')
+ say(pre&&!hasResult?(roi.length?'Pilih Deteksi ROI untuk memindai area terpilih.':'Klik empat sudut atau muat file ROI untuk mulai.'):!ids.length?'Tidak ada slot terdeteksi di area ini.':'Hijau = kosong · Merah = terisi · Biru = ROI')
  controls()
 }
 function inside(poly,x,y){
@@ -148,6 +192,11 @@ function valid(poly){
 }
 function cancelDraw(){points=[];drawing=false;controls()}
 function syncROI(){
+ if(pre&&JSON.stringify(roi)!==lastArea){
+ if(!live&&batch[index])batch[index].data=null
+ if(!roi.length){next=0;$('clock').textContent=''}
+ blank()
+ }
  if(!live&&batch[index])batch[index].roi=roi
  if(live)showResult=true
  render();paint();tabs()
@@ -187,7 +236,8 @@ function values(){
 $('conf').oninput=$('iou').oninput=values
 function settings(){values();opts={conf:+$('conf').value,iou:+$('iou').value}}
 $('apply').onclick=()=>{if(busy)return;settings();cancelDraw()
- if(live&&video.srcObject)scan()
+ if(pre&&hasImage){for(const e of batch)e.data=null;blank();if(roi.length)scan(true)}
+ else if(live&&video.srcObject)scan()
  else if(batch.length){for(let b of batch){b.data=null;b.error=false}loadPhoto(0)}
  else say('Pengaturan siap digunakan.')
 }
@@ -202,16 +252,19 @@ async function loadPhoto(i,cached=false){
  canvas.width=frame.width;canvas.height=frame.height;canvas.getContext('2d').drawImage(frame,0,0)
  busy=false
  if(cached&&entry.data){captured=entry.when;busy=true;finish(id,entry.data,true)}
+ else if(pre)blank()
  else scan()
  }catch(e){if(id===version)finish(id,null,cached)}
 }
 function finish(id,data,cached=false){
  if(version!==id||!busy)return
  clearTimeout(timeout);busy=false
+ if(data&&pre&&!cached)data=remap(data,transform)
+ lastArea=JSON.stringify(roi)
  if(!live)Object.assign(batch[index],{data,error:!data,when:captured})
  if(data){current=data;hasResult=true;paint();$('time').textContent='Dipindai '+captured.toLocaleTimeString('id-ID',{hour12:false})}
  else say('Pemindaian gagal. Coba lagi dengan gambar lain.')
- if(!live&&!cached&&index+1<batch.length)return loadPhoto(index+1)
+ if(!pre&&!live&&!cached&&index+1<batch.length)return loadPhoto(index+1)
  render();tabs()
 }
 async function openCamera(){
@@ -230,7 +283,7 @@ function tick(){
  if(!next)return
  const secs=Math.max(0,Math.ceil((next-Date.now())/1000))
  $('clock').textContent=busy?'Memindai…':'Pindai lagi '+String(Math.floor(secs/60)).padStart(2,'0')+':'+String(secs%60).padStart(2,'0')
- if(!secs)scan()
+ if(!secs&&!points.length)scan()
 }
 setInterval(tick,1000);document.addEventListener('visibilitychange',tick)
 $('photo').onclick=()=>{if(live)mode(false);$('file').click()}

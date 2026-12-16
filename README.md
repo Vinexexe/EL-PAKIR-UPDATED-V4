@@ -1,3 +1,11 @@
+# V4.2 — Perbandingan ROI
+
+Pilih ROI sebelum deteksi, pilih foto, klik empat sudut secara berurutan, lalu ulangi untuk area lain. Lihat Pratinjau masukan YOLO dan klik Deteksi ROI. Untuk beberapa foto, pilih dan tandai setiap foto secara terpisah. ROI setiap foto dipertahankan saat berganti metode. Untuk kamera, tentukan area di gambar pertama, lalu klik Deteksi ROI. Kamera memindai ulang setiap lima menit saat aktif.
+
+Sebelum deteksi, aplikasi memotong gambar ke persegi panjang yang memuat semua ROI. Piksel di luar poligon diisi abu-abu (114). YOLO memproses satu gambar gabungan per pemindaian. Hasil dipetakan ke koordinat asli dan disaring berdasarkan titik tengah. Sesudah deteksi, model memproses gambar penuh dan aplikasi hanya menyaring hasilnya. Bandingkan dengan foto, ROI, confidence dan IoU yang sama. Jumlah prediksi tidak mengukur akurasi tanpa label acuan.
+
+Dari V4.1 timpa editor/index.html, editor/ui.js dan README.md.
+
 # EL-PARKIR
 
 Ekstrak ZIP. Jalankan Mulai.bat di Windows dengan Python 3.12 atau gunakan perintah berikut dari folder proyek.
